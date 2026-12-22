@@ -206,14 +206,43 @@ systemctl daemon-reload
 systemctl enable kelvorian-cloud
 systemctl restart kelvorian-cloud
 activate
-curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 8 \
-    http://127.0.0.1:18640/api/me > "$work/status"
-for route in / /api/me; do
-    curl --noproxy '*' -fsS --resolve "$domain:443:127.0.0.1" --max-time 10 \
-        "https://$domain$route" > "$work/result"
-    if [[ $route = / ]]; then cmp "$work/result" "$web/index.html"
-    else cmp "$work/result" "$work/status"; fi
-done
+# reload возвращает управление до запуска новых рабочих процессов Nginx.
+probe_cloud(){
+    local route expected
+    curl --noproxy '*' -fsS --max-time 3 -o "$work/status" \
+        http://127.0.0.1:18640/api/me || return 1
+    for route in / /api/me; do
+        curl --noproxy '*' -fsS --resolve "$domain:443:127.0.0.1" --max-time 4 \
+            -o "$work/result" "https://$domain$route" || return 1
+        expected=$work/status
+        if [[ $route = / ]]; then expected=$web/index.html; fi
+        cmp -s "$work/result" "$expected" || {
+            echo "Ответ https://$domain$route не совпадает с текущей версией сайта." >&2
+            return 1
+        }
+    done
+}
+wait_cloud(){
+    local deadline=$((SECONDS + 30))
+    echo "Проверяю запуск приложения и HTTPS для $domain на 127.0.0.1:443…"
+    until probe_cloud 2>"$work/probe.log"; do
+        if (( SECONDS >= deadline )); then
+            cat "$work/probe.log" >&2
+            echo "Проверка не прошла. Состояние до отката:" >&2
+            if command -v ss >/dev/null; then
+                ss -ltnp '( sport = :443 or sport = :18640 )' >&2 || true
+            fi
+            systemctl is-active nginx kelvorian-cloud >&2 || true
+            if [[ -r /var/log/nginx/error.log ]]; then
+                tail -n 80 /var/log/nginx/error.log | grep -E 'bind\(\).*:443|still could not bind|\[emerg\]' | tail -n 6 >&2 || true
+            fi
+            echo "Проверьте, может ли Nginx слушать TCP 443 и не занят ли порт другой службой." >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+wait_cloud
 install -m 600 "$work/settings" "$settings"
 if [[ $action != configure ]]; then install -m 755 "$src/install.sh" "$command_path"; fi
 trap - EXIT
