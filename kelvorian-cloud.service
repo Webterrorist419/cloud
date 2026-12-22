@@ -1,0 +1,19 @@
+[Unit]
+Description=Kelvorian Cloud
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=kelvorian-cloud
+StateDirectoryMode=0700
+WorkingDirectory=/opt/kelvorian-releases/current
+ExecStart=/opt/kelvorian-releases/current/venv/bin/gunicorn --bind 127.0.0.1:18640 --workers 2 --threads 4 --timeout 600 app:app
+Restart=on-failure
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

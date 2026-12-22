@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 022
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+repo=https://github.com/Webterrorist419/cloud.git
+base=/opt/kelvorian-releases
+web=/var/www/cloud
+conf=/etc/nginx/conf.d/kelvorian-cloud.conf
+unit=/etc/systemd/system/kelvorian-cloud.service
+settings=/etc/kelvorian-cloud/settings
+command_path=/usr/local/bin/kelvorian-cloud
+hook=/etc/letsencrypt/renewal-hooks/deploy/kelvorian-cloud
+acme=/var/lib/kelvorian-acme
+die(){ echo "Ошибка: $*" >&2; exit 1; }
+ask(){ read -r -p "$1" "$2" </dev/tty || die "Нужен интерактивный терминал."; }
+[[ $EUID = 0 ]] || die "Запустите установщик через sudo или от root."
+[[ -d /run/systemd/system ]] || die "Требуется Ubuntu или Debian с systemd."
+choice='' agree='' value=''
+action=${1:-menu}
+if [[ $action = menu ]]; then
+    printf '\nKelvorian Cloud\n1. Установить\n2. Обновить\n3. Изменить домен или SSL\n4. Состояние службы\n0. Выход\n'
+    ask 'Выберите действие: ' choice
+    case $choice in
+        1) action=install;; 2) action=update;; 3) action=configure;;
+        4) exec systemctl status kelvorian-cloud --no-pager;;
+        0) exit 0;; *) die "Нет такого пункта.";;
+    esac
+fi
+case $action in
+    install) [[ ! -e $settings ]] || die "Сайт установлен. Используйте kelvorian-cloud update.";;
+    update|configure) [[ -f $settings ]] || die "Сначала выполните установку.";;
+    *) die "Допустимые команды: install, update, configure.";;
+esac
+
+# Каждое обновление использует установщик из того же коммита, что и приложение.
+if [[ ${2:-} != --deploy ]]; then
+    exec 9>/run/kelvorian-cloud.lock
+    flock -n 9 || die "Уже запущен другой установщик."
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    if ! command -v git >/dev/null || [[ ! -f /etc/ssl/certs/ca-certificates.crt ]]; then
+        apt-get update
+        apt-get install -y git ca-certificates
+    fi
+    if [[ $action = configure ]]; then
+        src=$(readlink -f "$base/current")
+    else
+        echo "Получаю ветку main с GitHub…"
+        git clone --quiet --depth 1 -b main "$repo" "$work/src"
+        src=$work/src
+    fi
+    bash "$src/install.sh" "$action" --deploy "$work"
+    exit
+fi
+work=$3
+src=$(cd "$(dirname "$0")" && pwd -P)
+domain=cloud.kelvorian.online
+mode=1
+email=''
+cert=''
+key=''
+if [[ -f $settings ]]; then
+    mapfile -t saved < "$settings"
+    domain=${saved[0]}; mode=${saved[1]}; email=${saved[2]}
+    cert=${saved[3]}; key=${saved[4]}
+elif [[ -e $web || -L $web || -e $conf || -e $unit || -e $base/current || -e $command_path ]]; then
+    die "Обнаружена прежняя установка или занятые пути. Сохраните её и освободите пути по инструкции в README."
+fi
+if [[ $action != update ]]; then
+    ask "Домен без https:// [$domain]: " value
+    domain=${value:-$domain}
+    domain=${domain,,}
+    printf '1. Выпустить SSL через Lets Encrypt (нужны DNS и порт 80)\n2. Использовать готовый сертификат и ключ\n'
+    ask "Вариант SSL [$mode]: " value
+    mode=${value:-$mode}
+    case $mode in
+        1) ask "Почта для Lets Encrypt [$email]: " value
+           email=${value:-$email}
+           ask "Принимаете условия Lets Encrypt (https://letsencrypt.org/repository/)? [да/нет]: " agree
+           [[ $agree = да ]] || die "Выпуск сертификата отменён.";;
+        2) ask "Полный путь до fullchain.pem [$cert]: " value; cert=${value:-$cert}
+           ask "Полный путь до privkey.pem [$key]: " value; key=${value:-$key};;
+        *) die "Неизвестный вариант SSL.";;
+    esac
+fi
+[[ ${#domain} -le 253 && $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "Некорректный домен."
+packages=(python3 python3-venv curl openssl)
+if ! command -v nginx >/dev/null; then packages+=(nginx); fi
+if [[ $mode = 1 ]]; then
+    [[ $email =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "Некорректная почта."
+    command -v certbot >/dev/null || packages+=(certbot)
+    cert=/etc/letsencrypt/live/$domain/fullchain.pem
+    key=/etc/letsencrypt/live/$domain/privkey.pem
+elif [[ $mode = 2 ]]; then
+    for path in "$cert" "$key"; do
+        [[ $path =~ ^/[a-zA-Z0-9_./-]+$ && -s $path ]] || die "Не найден сертификат или ключ: $path"
+    done
+else die "Проверьте настройки SSL."; fi
+missing=()
+for pkg in "${packages[@]}"; do
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
+done
+if (( ${#missing[@]} )); then
+    echo "Устанавливаю пакеты: ${missing[*]}"
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
+fi
+python3 -c 'import sys; sys.exit(sys.version_info < (3,10))' || die "Нужен Python 3.10 или новее."
+nginx -T > "$work/nginx"
+grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/conf\.d/\*\.conf;' "$work/nginx" || die "Подключите /etc/nginx/conf.d/*.conf в секции http Nginx."
+if awk -v file="$conf:" -v host="$domain" '
+    /^# configuration file / {skip=($4==file)}
+    !skip && $1=="server_name" {for(i=2;i<=NF;i++){sub(/;$/,"",$i);if($i==host)found=1}}
+    END{exit !found}' "$work/nginx"; then
+    die "Домен $domain уже настроен в другом конфиге Nginx."
+fi
+install -d /var/www "$base" /etc/nginx/conf.d "$acme/.well-known/acme-challenge"
+install -d -m 700 /etc/kelvorian-cloud
+if [[ $action = configure ]]; then
+    release=$src
+else
+    release=$(mktemp -d "$base/release-XXXXXXXX")
+    chmod 755 "$release"
+    git -C "$src" archive HEAD | tar -x -C "$release"
+    git -C "$src" rev-parse --short HEAD > "$release/version"
+    echo "Устанавливаю зависимости и проверяю приложение…"
+    python3 -m venv "$release/venv"
+    "$release/venv/bin/pip" install -q -r "$release/requirements.txt"
+    "$release/venv/bin/python" "$release/test_cloud.py"
+fi
+mkdir -p "$release/public"
+cp "$release/favicon.svg" "$release/public/"
+sed "s/cloud\.kelvorian\.online/$domain/g" "$release/index.html" > "$work/index.html"
+printf '%s\n' "$domain" "$mode" "$email" "$cert" "$key" > "$work/settings"
+
+files=("$conf" "$unit" "$base/current" "$web" "$settings" "$command_path" "$release/public/index.html" "$hook")
+for i in "${!files[@]}"; do
+    f=${files[i]}
+    if [[ -e $f || -L $f ]]; then
+        [[ ! -d $f || -L $f ]] || die "Не заменяю каталог $f."
+        cp -a "$f" "$work/save$i"
+    fi
+done
+rollback(){
+    local code=$?
+    (( code != 0 )) || return 0
+    set +e
+    echo "Установка не завершена. Возвращаю прежние настройки…" >&2
+    if [[ $action = install ]]; then systemctl disable --now kelvorian-cloud 2>/dev/null; fi
+    for i in "${!files[@]}"; do
+        f=${files[i]}
+        rm -f -- "$f"
+        if [[ -e $work/save$i || -L $work/save$i ]]; then cp -a "$work/save$i" "$f"; fi
+    done
+    systemctl daemon-reload
+    if [[ $action != install ]]; then systemctl restart kelvorian-cloud; fi
+    nginx -t && systemctl reload nginx
+}
+trap rollback EXIT
+trap 'exit 1' INT TERM
+activate(){
+    nginx -t
+    systemctl enable --now nginx
+    systemctl reload nginx
+}
+cat > "$work/http" <<EOF
+server {
+    listen 80;
+    server_name $domain;
+    location ^~ /.well-known/acme-challenge/ { root $acme; }
+    location / { return 301 https://$domain\$request_uri; }
+}
+EOF
+if [[ $mode = 1 ]]; then
+    if [[ $action != update || ! -s $cert ]]; then
+        install -m 644 "$work/http" "$conf"
+        activate
+        echo "Запрашиваю сертификат для $domain…"
+        certbot certonly --webroot -w "$acme" -d "$domain" --cert-name "$domain" \
+            --email "$email" --agree-tos --non-interactive --keep-until-expiring
+    fi
+    install -d "$(dirname "$hook")"
+    printf '#!/bin/sh\nnginx -t && systemctl reload nginx\n' > "$hook"
+    chmod 755 "$hook"
+    if systemctl cat certbot.timer >/dev/null 2>&1; then systemctl enable --now certbot.timer; fi
+fi
+openssl x509 -in "$cert" -noout -checkend 0 || die "Сертификат просрочен."
+cat "$work/http" > "$work/site"
+sed -e "s|@DOMAIN@|$domain|g" -e "s|@CERT@|$cert|g" -e "s|@KEY@|$key|g" "$release/cloud.conf" >> "$work/site"
+install -m 644 "$work/index.html" "$release/public/index.html"
+ln -sfnT "$release" "$base/current"
+ln -sfnT "$release/public" "$web"
+install -m 644 "$release/kelvorian-cloud.service" "$unit"
+install -m 644 "$work/site" "$conf"
+nginx -t
+systemctl daemon-reload
+systemctl enable kelvorian-cloud
+systemctl restart kelvorian-cloud
+activate
+curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 8 \
+    http://127.0.0.1:18640/api/me > "$work/status"
+for route in / /api/me; do
+    curl --noproxy '*' -fsS --resolve "$domain:443:127.0.0.1" --max-time 10 \
+        "https://$domain$route" > "$work/result"
+    if [[ $route = / ]]; then cmp "$work/result" "$web/index.html"
+    else cmp "$work/result" "$work/status"; fi
+done
+install -m 600 "$work/settings" "$settings"
+install -m 755 "$release/install.sh" "$command_path"
+trap - EXIT
+echo "Готово! https://$domain/ · версия $(cat "$release/version")"
+echo "Обновление: sudo kelvorian-cloud update"
+echo "Домен и SSL: sudo kelvorian-cloud configure"

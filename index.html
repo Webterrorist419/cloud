@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kelvorian Cloud · Личные файлы · cloud.kelvorian.online</title>
+<link rel="canonical" href="https://cloud.kelvorian.online/">
+<link rel="icon" href="favicon.svg">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0b0b;color:#eee8dc;font:15px "Segoe UI",Arial,sans-serif;color-scheme:dark;--gold:#e4bf70;--line:#302e29}
+header,main{width:min(1080px,91%);margin:auto}header,.bar,.row,button,.brand{display:flex;align-items:center;gap:12px}
+header{height:92px;border-bottom:1px solid var(--line);justify-content:space-between}
+.brand{font-size:23px;letter-spacing:-1px;color:var(--gold)}.brand span{color:#eee8dc;font-weight:400;margin-left:-6px}
+small,p,footer{color:#aaa69d;line-height:1.55}small{font-size:13px}
+h1{font-size:clamp(31px,5vw,46px);letter-spacing:-.045em;font-weight:500;margin:0}
+.bar{margin:54px 0 24px;justify-content:space-between;flex-wrap:wrap}
+button,input,select{font:inherit;color:inherit;background:#161615;border:1px solid var(--line);border-radius:10px;padding:11px 15px;min-width:0}
+button,select{cursor:pointer}button:hover,select:hover,.active{color:var(--gold);border-color:#80602d}button:focus-visible,input:focus,select:focus{outline:2px solid var(--gold)}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+#add{background:var(--gold);color:#171208;font-weight:600;padding:14px 21px}#add:hover{background:#f7d58f}
+#drop{display:grid;place-items:center;text-align:center;padding:35px 14px;border:1px dashed #66502d;border-radius:20px;background:radial-gradient(ellipse at 50% 0,#2b2215,transparent 70%),#12110f}
+#drop.over{background:#352a16}#drop svg{width:68px;height:68px;color:var(--gold);stroke-width:1.1}
+h2{font-size:21px;font-weight:500;margin:12px 0 4px}p{margin:0}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin:32px 0 16px}nav button{background:transparent;border-color:transparent}.active{background:#211c13}
+input{margin-left:auto;width:240px}
+.row{padding:16px 4px;border-top:1px solid var(--line)}.row>svg{color:var(--gold);width:28px;height:28px;flex:none}.name{flex:1;min-width:0;overflow-wrap:anywhere}.name small{display:block;margin-top:4px}
+.row button{padding:9px}.danger:hover{color:#fc9084;border-color:#a45850}
+#empty{text-align:center;padding:32px 0}footer{border-top:1px solid var(--line);padding:22px 0 48px;font-size:14px}#msg{color:var(--gold);display:block;margin-top:12px}
+@media(max-width:680px){header{height:72px}header small{display:none}.bar{margin-top:30px}#add{padding:12px}.row{gap:6px}.row>svg{display:none}nav input{width:55%;margin:0}select{flex:1}nav button{padding:9px}#drop{padding:22px 10px}.row button{padding:7px}}
+[hidden]{display:none!important}
+#auth{width:min(420px,92%);margin:7vh auto;padding:30px;background:linear-gradient(155deg,#211c14,#121211 40%);border:1px solid #393329;border-radius:22px}
+#auth h1{font-size:32px;margin:12px 0}
+#auth label{display:block;margin:20px 0 6px}
+#auth input,#auth button{width:100%;justify-content:center}
+#auth button{margin-top:12px}
+#auth #submit{background:var(--gold);color:#171208;font-weight:600;margin-top:24px}
+#err{color:#ffb79b;display:block;margin-top:8px}
+#logout{max-width:40%;overflow-wrap:anywhere;padding:8px}
+#auth img{width:54px}
+.shared{color:var(--gold);background:none;border:none;padding:0!important;margin-top:5px;font-size:13px}
+@media(max-width:550px){.brand{font-size:18px;gap:8px}.brand img{width:30px}.row{flex-wrap:wrap}.name{flex-basis:100%}.row button{justify-content:center}.row button:not(.shared){flex:1}}
+</style>
+<header><b class="brand"><img src="favicon.svg" width="40" alt="">Kelvorian <span>Cloud</span></b><button hidden id="logout"></button></header>
+<form hidden id="auth">
+<img src="favicon.svg" alt="">
+<h1 id="heading">Вход в хранилище</h1>
+<p>5 ГБ для ваших файлов. Доступ по ссылке можно включить для каждого файла отдельно.</p>
+<label for="login">Логин</label>
+<input id="login" required autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_\-]{3,32}">
+<small>3–32 символа, латиница, цифры, дефис или подчёркивание</small>
+<label for="password">Пароль</label>
+<input id="password" required type="password" minlength="15" maxlength="128" autocomplete="current-password">
+<small>От 15 до 128 символов</small>
+<div hidden id="repeat"><label for="confirmPass">Повторите пароль</label><input id="confirmPass" type="password" autocomplete="new-password"><small>Сохраните пароль. Восстановление по почте недоступно.</small></div>
+<output id="err" role="alert"></output>
+<button id="submit">Войти</button><button type="button" id="toggle">Создать аккаунт</button>
+</form>
+<main hidden id="drive">
+<div class="bar"><div><h1>Мои файлы</h1><small id="stats"></small></div>
+<button id="add" disabled>Добавить файлы</button><input id="pick" type="file" multiple hidden></div>
+<section id="drop">
+<svg viewBox="0 0 32 32"><path d="M10 24H8a6 6 0 0 1-1-12 9 9 0 0 1 17.5 1A5.5 5.5 0 0 1 24 24h-2M16 28V14m-5 5 5-5 5 5"/></svg>
+<h2>Перетащите файлы сюда</h2><p>Файлы доступны с любого устройства после входа.</p>
+</section>
+<output id="msg" role="status"></output>
+<nav><button class="active" id="all">Все файлы</button><button id="stars">Избранное</button>
+<input type="search" id="query" placeholder="Поиск по имени" aria-label="Поиск по имени">
+<select id="sort" aria-label="Сортировка"><option>Сначала новые</option><option>По имени</option><option>По размеру</option></select></nav>
+<div id="list"></div><p id="empty"></p>
+<footer>cloud.kelvorian.online · Избранное сохраняется в этом браузере.</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const paths={link:'M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2',add:'M12 5v14M5 12h14',file:'M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h4',star:'M12 2l3 6.5 7 1-5 5 1 7-6-3.5-6 3.5 1-7-5-5 7-1z',save:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7'}
+function icon(key,on=false){
+ const s=document.createElementNS('http://www.w3.org/2000/svg','svg')
+ s.setAttribute('viewBox','0 0 24 24')
+ s.innerHTML='<path d="'+paths[key]+'"/>'
+ if(on)s.style.fill='currentColor'
+ return s
+}
+el('add').prepend(icon('add'))
+el('stars').prepend(icon('star'))
+let ready=false,items=[],fav=false
+const url=id=>'/files/'+encodeURIComponent(id)
+async function request(path,options={}){
+ const response=await fetch(path,{cache:'no-store',...options,headers:{'X-Cloud':'1',...options.headers}})
+ if(response.status===401&&ready)location.reload()
+ if(!response.ok)throw Error(({400:'Проверьте логин и длину пароля.',401:'Неверный логин или пароль.',409:'Логин уже занят.',413:'Лимит хранилища — 5 ГБ и 2000 файлов.',429:'Слишком много попыток. Попробуйте позже.',507:'На сервере недостаточно места.'})[response.status]||'Ошибка сервера '+response.status)
+ return response
+}
+function safe(fn){return async(...args)=>{
+ try{await fn(...args)}catch(e){el('msg').textContent='Операция не выполнена. '+e.message}
+}}
+async function refresh(){
+ const data=await (await request('/files/')).json()
+ items=data.map(x=>({...x,star:!!localStorage.getItem(x.id)}))
+ render()
+}
+let signup=false
+el('toggle').onclick=()=>{
+ signup=!signup
+ el('heading').textContent=signup?'Регистрация':'Вход в хранилище'
+ el('submit').textContent=signup?'Зарегистрироваться':'Войти'
+ el('toggle').textContent=signup?'Уже есть аккаунт? Войти':'Создать аккаунт'
+ el('repeat').hidden=!signup
+ el('confirmPass').required=signup
+ el('password').autocomplete=signup?'new-password':'current-password'
+ el('err').textContent=''
+}
+el('auth').onsubmit=async e=>{
+ e.preventDefault()
+ const password=el('password').value
+ if(signup&&password!==el('confirmPass').value){el('err').textContent='Пароли не совпадают';return}
+ el('submit').disabled=true
+ try{
+ await request(signup?'/api/register':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({login:el('login').value,password})})
+ location.replace('/')
+ }catch(error){el('err').textContent=error.message;el('submit').disabled=false}
+}
+el('logout').onclick=safe(async()=>{await request('/api/logout',{method:'POST'});location.replace('/')})
+async function start(){
+ try{
+ const {user}=await (await request('/api/me')).json()
+ if(!user){el('auth').hidden=false;return}
+ el('logout').textContent='Выйти · '+user
+ el('logout').hidden=el('drive').hidden=false
+ await refresh();ready=true;el('add').disabled=false
+ }catch(e){el('auth').hidden=false;el('err').textContent='Сервер недоступен. Откройте сайт через HTTPS.'}
+}
+start()
+window.onpageshow=e=>{if(e.persisted)location.reload()}
+function showLink(token){prompt('По этой ссылке любой сможет скачать файл. Скопируйте её:',location.origin+'/s/'+token)}
+function size(n){
+ let i=0;while(n>=1024&&i<4){i++;n/=1024}
+ return n.toLocaleString('ru',{maximumFractionDigits:2})+' '+['Б','КБ','МБ','ГБ','ТБ'][i]
+}
+function action(key,title,fn,on=false){
+ const b=document.createElement('button');b.title=title;b.setAttribute('aria-label',title)
+ if(on)b.className='active'
+ if(key==='trash')b.className='danger'
+ b.append(icon(key,on));b.onclick=safe(fn);return b
+}
+function render(){
+ el('stats').textContent='Файлов: '+items.length+' · '+size(items.reduce((a,f)=>a+f.size,0))+" из 5 ГБ"
+ const visible=items.filter(f=>(!fav||f.star)&&f.name.toLowerCase().includes(el('query').value.toLowerCase()))
+ visible.sort([(a,b)=>b.time-a.time,(a,b)=>a.name.localeCompare(b.name,'ru'),(a,b)=>b.size-a.size][el('sort').selectedIndex])
+ el('list').replaceChildren()
+ el('empty').hidden=!!visible.length
+ el('empty').textContent=el('query').value?'Совпадений нет':fav?'В избранном пока пусто':'Здесь появятся добавленные файлы'
+ for(const f of visible){
+ const row=document.createElement('div'),name=document.createElement('div'),info=document.createElement('small')
+ row.className='row';name.className='name';name.textContent=f.name
+ info.textContent=size(f.size)+' · '+new Date(f.time).toLocaleString('ru',{dateStyle:'short',timeStyle:'short'})
+ name.append(info)
+ if(f.share){
+ const copy=document.createElement('button')
+ copy.className='shared';copy.textContent='Скопировать ссылку';copy.onclick=()=>showLink(f.share);name.append(copy)
+ }
+ row.append(icon('file'),name,action('link',f.share?'Отключить ссылку':'Создать публичную ссылку',async()=>{
+ if(!confirm(f.share?'Отключить ссылку?':'Разрешить скачивание всем, у кого есть ссылка?'))return
+ const data=await (await request('/share/'+f.id,{method:f.share?'DELETE':'POST'})).json()
+ if(data.share)showLink(data.share)
+ await refresh()
+ },!!f.share),action('star',f.star?'Убрать из избранного':'В избранное',async()=>{
+ if(f.star)localStorage.removeItem(f.id);else localStorage.setItem(f.id,'1')
+ f.star=!f.star;render()
+ },f.star),action('save','Скачать',async()=>{
+ const a=document.createElement('a');a.href=url(f.id);a.download=f.name;a.click()
+ }),action('trash','Удалить',async()=>{
+ if(!confirm('Удалить «'+f.name+'» без возможности восстановления?'))return
+ await request(url(f.id),{method:'DELETE'});localStorage.removeItem(f.id);await refresh();el('msg').textContent=''
+ }))
+ el('list').append(row)
+ }
+}
+function filter(v){fav=v;el('stars').classList.toggle('active',v);el('all').classList.toggle('active',!v);render()}
+el('all').onclick=()=>filter(false);el('stars').onclick=()=>filter(true)
+el('query').oninput=render;el('sort').onchange=render
+el('add').onclick=()=>el('pick').click()
+const upload=safe(async files=>{
+ if(!files.length||!ready||el('add').disabled)return
+ el('add').disabled=true
+ let count=0
+ try{
+ for(const file of files){
+ el('msg').textContent='Сохранение '+(count+1)+' из '+files.length+' · '+file.name
+ if(new TextEncoder().encode(file.name).length>222)throw Error('Слишком длинное имя файла.')
+ const id=crypto.randomUUID().replaceAll('-','')+'_'+file.name
+ await request(url(id),{method:'PUT',body:file})
+ count++
+ }
+ el('msg').textContent='Загружено на сервер: '+count
+ }finally{el('add').disabled=false;el('query').value='';filter(false);await refresh()}
+})
+el('pick').onchange=e=>{upload([...e.target.files]);e.target.value=''}
+window.ondragover=e=>{e.preventDefault();el('drop').classList.add('over')}
+window.ondragleave=e=>{if(!e.relatedTarget)el('drop').classList.remove('over')}
+window.ondrop=e=>{e.preventDefault();el('drop').classList.remove('over');upload([...e.dataTransfer.files])}
+window.onfocus=safe(async()=>{if(ready)await refresh()})
+</script></html>
