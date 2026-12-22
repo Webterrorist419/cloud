@@ -8,8 +8,12 @@ with tempfile.TemporaryDirectory() as d:
     assert a.post('/api/register',json=credentials,headers=h).status_code==200
     assert b.post('/api/register',json=credentials,headers=h).status_code==409
     assert b.post('/api/register',json=dict(credentials,login='user2'),headers=h).status_code==200
-    assert a.put('/files/'+'a'*32+'_test',data=b'file',headers=h).status_code==201
+    uploaded=a.put('/files/'+'a'*32+'_test',data=b'file',headers=h)
+    assert uploaded.status_code==201
     fid=a.get('/files/').json[0]['id']
+    assert uploaded.json=={'id':fid,'size':4}
+    with a.get('/files/'+fid) as downloaded:
+        assert downloaded.data==b'file'
     assert b.get('/files/').json==[]
     assert c.get('/files/').status_code==401
     assert b.get('/files/'+fid).status_code==404

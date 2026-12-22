@@ -159,7 +159,7 @@ def file(key):
                 out.close()
                 path.unlink(missing_ok=True)
                 raise
-        return '',201
+        return jsonify(id=fid, size=size),201
     row = g.db.execute('SELECT * FROM files WHERE id=? AND owner=?',(key,g.user)).fetchone()
     if not row:
         abort(404)

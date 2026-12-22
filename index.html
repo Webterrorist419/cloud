@@ -61,6 +61,7 @@ input{margin-left:auto;width:240px}
 <h2>Перетащите файлы сюда</h2><p>Файлы доступны с любого устройства после входа.</p>
 </section>
 <output id="msg" role="status"></output>
+<progress id="transfer" hidden max="100" value="0" aria-label="Передано на сервер" style="width:100%;accent-color:var(--gold)"></progress>
 <nav><button class="active" id="all">Все файлы</button><button id="stars">Избранное</button>
 <input type="search" id="query" placeholder="Поиск по имени" aria-label="Поиск по имени">
 <select id="sort" aria-label="Сортировка"><option>Сначала новые</option><option>По имени</option><option>По размеру</option></select></nav>
@@ -84,14 +85,17 @@ const url=id=>'/files/'+encodeURIComponent(id)
 async function request(path,options={}){
  const response=await fetch(path,{cache:'no-store',...options,headers:{'X-Cloud':'1',...options.headers}})
  if(response.status===401&&ready)location.reload()
- if(!response.ok)throw Error(({400:'Проверьте логин и длину пароля.',401:'Неверный логин или пароль.',409:'Логин уже занят.',413:'Лимит хранилища — 5 ГБ и 2000 файлов.',429:'Слишком много попыток. Попробуйте позже.',507:'На сервере недостаточно места.'})[response.status]||'Ошибка сервера '+response.status)
+ if(!response.ok)throw Error(({400:'Проверьте логин и длину пароля.',411:'Сервер не получил размер файла.',502:'Приложение недоступно. Проверьте список файлов.',504:'Сервер не ответил вовремя. Проверьте список файлов.',401:'Неверный логин или пароль.',409:'Логин уже занят.',413:'Лимит хранилища — 5 ГБ и 2000 файлов.',429:'Слишком много попыток. Попробуйте позже.',507:'На сервере недостаточно места.'})[response.status]||'Ошибка сервера '+response.status)
  return response
 }
 function safe(fn){return async(...args)=>{
  try{await fn(...args)}catch(e){el('msg').textContent='Операция не выполнена. '+e.message}
 }}
+let listVersion=0
 async function refresh(){
+ const version=++listVersion
  const data=await (await request('/files/')).json()
+ if(version!==listVersion)return
  items=data.map(x=>({...x,star:!!localStorage.getItem(x.id)}))
  render()
 }
@@ -176,24 +180,83 @@ function filter(v){fav=v;el('stars').classList.toggle('active',v);el('all').clas
 el('all').onclick=()=>filter(false);el('stars').onclick=()=>filter(true)
 el('query').oninput=render;el('sort').onchange=render
 el('add').onclick=()=>el('pick').click()
+let uploading=false
+window.addEventListener('beforeunload',event=>{
+ if(uploading){event.preventDefault();event.returnValue=''}
+})
+function sendFile(id,file,label){
+ return new Promise((resolve,reject)=>{
+ const xhr=new XMLHttpRequest()
+ const bar=el('transfer'),status=el('msg')
+ let timer
+ function watch(){
+ clearTimeout(timer)
+ timer=setTimeout(()=>xhr.abort(),120000)
+ }
+ function fail(message){reject(Error(file.name+' · '+message))}
+ xhr.open('PUT',url(id))
+ xhr.setRequestHeader('X-Cloud','1')
+ xhr.responseType='json'
+ bar.hidden=false
+ bar.value=0
+ status.textContent=label+' · 0% · '+size(file.size)
+ xhr.upload.onprogress=e=>{
+ watch()
+ const percent=file.size?Math.min(100,Math.floor(100*e.loaded/file.size)):100
+ bar.value=percent
+ status.textContent=label+' · '+percent+'% · '+size(e.loaded)+' из '+size(file.size)
+ }
+ xhr.upload.onload=()=>{
+ watch()
+ bar.value=100
+ status.textContent=label+' · Передано '+size(file.size)+'. Ждём подтверждения сервера…'
+ }
+ xhr.onload=()=>{
+ const receipt=xhr.response
+ if(xhr.status===201&&receipt?.id&&receipt.size===file.size){resolve(receipt);return}
+ const errors={400:'Сервер отклонил файл.',401:'Войдите в аккаунт повторно.',403:'Нет доступа.',408:'Время передачи истекло.',411:'Сервер не получил размер файла.',413:'Превышен лимит загрузки или квота хранилища.',429:'Слишком много запросов.',500:'Ошибка записи на сервере.',502:'Приложение недоступно.',504:'Сервер не ответил вовремя.',507:'На сервере недостаточно места.'}
+ fail((errors[xhr.status]||'Сохранение не подтверждено.')+' HTTP '+xhr.status)
+ }
+ xhr.onerror=()=>fail('Соединение прервано. Проверьте список файлов.')
+ xhr.onabort=()=>fail('Две минуты без прогресса. Проверьте список файлов.')
+ xhr.onloadend=()=>clearTimeout(timer)
+ watch()
+ xhr.send(file)
+ })
+}
 const upload=safe(async files=>{
  if(!files.length||!ready||el('add').disabled)return
  el('add').disabled=true
- let count=0
+ uploading=true
+ const saved=[]
+ let problem=''
+ const status=el('msg')
  try{
  for(const file of files){
- el('msg').textContent='Сохранение '+(count+1)+' из '+files.length+' · '+file.name
+ const label='Загрузка '+(saved.length+1)+' из '+files.length+' · '+file.name
  if(new TextEncoder().encode(file.name).length>222)throw Error('Слишком длинное имя файла.')
  const id=crypto.randomUUID().replaceAll('-','')+'_'+file.name
- await request(url(id),{method:'PUT',body:file})
- count++
+ const receipt=await sendFile(id,file,label)
+ saved.push(receipt)
  }
- el('msg').textContent='Загружено на сервер: '+count
- }finally{el('add').disabled=false;el('query').value='';filter(false);await refresh()}
+ }catch(e){problem=e.message}
+ uploading=false
+ el('transfer').hidden=true
+ status.textContent='Проверяем список файлов… '+problem
+ try{
+ el('query').value=''
+ filter(false)
+ await refresh()
+ const confirmed=saved.filter(x=>items.some(f=>f.id===x.id&&f.size===x.size)).length
+ if(confirmed!==saved.length)problem+=' Обновите страницу для проверки списка файлов.'
+ status.textContent=confirmed===files.length?'Сохранено на сервере: '+confirmed+' из '+files.length+' · '+files[files.length-1].name:'Подтверждено: '+confirmed+' из '+files.length+'. '+problem
+ }catch(e){
+ status.textContent='Сервер подтвердил сохранение: '+saved.length+' из '+files.length+'. '+problem+' Не удалось обновить список. Перезагрузите страницу.'
+ }finally{el('add').disabled=false}
 })
 el('pick').onchange=e=>{upload([...e.target.files]);e.target.value=''}
 window.ondragover=e=>{e.preventDefault();el('drop').classList.add('over')}
 window.ondragleave=e=>{if(!e.relatedTarget)el('drop').classList.remove('over')}
 window.ondrop=e=>{e.preventDefault();el('drop').classList.remove('over');upload([...e.dataTransfer.files])}
-window.onfocus=safe(async()=>{if(ready)await refresh()})
+window.onfocus=safe(async()=>{if(ready&&!el('add').disabled)await refresh()})
 </script></html>
