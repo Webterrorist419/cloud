@@ -43,7 +43,8 @@ if [[ ${2:-} != --deploy ]]; then
         apt-get install -y git ca-certificates
     fi
     if [[ $action = configure ]]; then
-        src=$(readlink -f "$base/current")
+        bash "$command_path" configure --deploy "$work"
+        exit
     else
         echo "Получаю ветку main с GitHub…"
         git clone --quiet --depth 1 -b main "$repo" "$work/src"
@@ -117,16 +118,23 @@ fi
 install -d /var/www "$base" /etc/nginx/conf.d "$acme/.well-known/acme-challenge"
 install -d -m 700 /etc/kelvorian-cloud
 if [[ $action = configure ]]; then
-    release=$src
+    release=$(readlink -e "$base/current")
 else
     release=$(mktemp -d "$base/release-XXXXXXXX")
+    discard_unfinished(){
+        if [[ ! "$release" -ef "$base/current" && ! "$release/public" -ef "$web" ]]; then
+            rm -rf --one-file-system -- "$release"
+        fi
+    }
+    trap discard_unfinished EXIT
     chmod 755 "$release"
-    git -C "$src" archive HEAD | tar -x -C "$release"
+    git -C "$src" archive HEAD app.py favicon.svg index.html cloud.conf kelvorian-cloud.service requirements.txt test_cloud.py | tar -x -C "$release"
     git -C "$src" rev-parse --short HEAD > "$release/version"
     echo "Устанавливаю зависимости и проверяю приложение…"
     python3 -m venv "$release/venv"
-    "$release/venv/bin/pip" install -q -r "$release/requirements.txt"
-    "$release/venv/bin/python" "$release/test_cloud.py"
+    "$release/venv/bin/pip" install --no-cache-dir -q -r "$release/requirements.txt"
+    "$release/venv/bin/python" -B "$release/test_cloud.py"
+    rm -f -- "$release/requirements.txt" "$release/test_cloud.py"
 fi
 mkdir -p "$release/public"
 cp "$release/favicon.svg" "$release/public/"
@@ -155,6 +163,7 @@ rollback(){
     systemctl daemon-reload
     if [[ $action != install ]]; then systemctl restart kelvorian-cloud; fi
     nginx -t && systemctl reload nginx
+    if [[ $action != configure ]]; then discard_unfinished; fi
 }
 trap rollback EXIT
 trap 'exit 1' INT TERM
@@ -206,8 +215,25 @@ for route in / /api/me; do
     else cmp "$work/result" "$work/status"; fi
 done
 install -m 600 "$work/settings" "$settings"
-install -m 755 "$release/install.sh" "$command_path"
+if [[ $action != configure ]]; then install -m 755 "$src/install.sh" "$command_path"; fi
 trap - EXIT
+
+# До успешной проверки HTTPS предыдущая версия нужна для отката.
+if [[ $action != configure && "$release" -ef "$base/current" && "$release/public" -ef "$web" ]]; then
+    for old in "$base"/release-????????; do
+        [[ -d $old && ! -L $old && ! "$old" -ef "$release" ]] || continue
+        [[ ${old##*/} =~ ^release-[a-zA-Z0-9]{8}$ ]] || continue
+        [[ -f $old/app.py && -f $old/kelvorian-cloud.service && -f $old/version ]] || continue
+        grep -Eq '^[0-9a-f]{7,40}$' "$old/version" || continue
+        rm -rf --one-file-system -- "$old" || echo "Не удалось удалить старую версию $old" >&2
+    done
+    # Удаляем только неизменённую копию из прежней инструкции.
+    bootstrap=/root/kelvorian-install.sh
+    if [[ -f $bootstrap && ! -L $bootstrap ]] &&
+        echo "4420897d2255d91de7f871f6721c8d77c4d82587bc05b8dec09661753b4f4870  $bootstrap" | sha256sum --status -c -; then
+        rm -f -- "$bootstrap" || echo "Не удалось убрать старый установщик." >&2
+    fi
+fi
 echo "Готово! https://$domain/ · версия $(cat "$release/version")"
 echo "Обновление: sudo kelvorian-cloud update"
 echo "Домен и SSL: sudo kelvorian-cloud configure"
