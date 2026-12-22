@@ -18,7 +18,7 @@ ask(){ read -r -p "$1" "$2" </dev/tty || die "Нужен интерактивн�
 choice='' agree='' value=''
 action=${1:-menu}
 if [[ $action = menu ]]; then
-    printf '\nKelvorian Cloud\n1. Установить\n2. Обновить\n3. Изменить домен или SSL\n4. Состояние службы\n0. Выход\n'
+    printf '\nKelvorian Cloud\n1. Установить\n2. Обновить\n3. Изменить домен, IP или SSL\n4. Состояние службы\n0. Выход\n'
     ask 'Выберите действие: ' choice
     case $choice in
         1) action=install;; 2) action=update;; 3) action=configure;;
@@ -60,10 +60,12 @@ mode=1
 email=''
 cert=''
 key=''
+listen_ip=''
 if [[ -f $settings ]]; then
     mapfile -t saved < "$settings"
     domain=${saved[0]}; mode=${saved[1]}; email=${saved[2]}
     cert=${saved[3]}; key=${saved[4]}
+    listen_ip=${saved[5]:-0.0.0.0}
 elif [[ -e $web || -L $web || -e $conf || -e $unit || -e $base/current || -e $command_path ]]; then
     die "Обнаружена прежняя установка или занятые пути. Сохраните её и освободите пути по инструкции в README."
 fi
@@ -71,6 +73,19 @@ if [[ $action != update ]]; then
     ask "Домен без https:// [$domain]: " value
     domain=${value:-$domain}
     domain=${domain,,}
+    addresses=()
+    if command -v ip >/dev/null; then
+        mapfile -t addresses < <(ip -o -4 addr show scope global | awk -F '[ /]+' '{print $4}' | sort -u)
+    fi
+    if (( ${#addresses[@]} )); then
+        echo "IPv4 на сервере: ${addresses[*]}"
+        if [[ -z $listen_ip && ${#addresses[@]} = 1 ]]; then listen_ip=${addresses[0]}; fi
+    fi
+    echo "Укажите IPv4 интерфейса для портов 80 и 443. За NAT вводите локальный адрес."
+    echo "0.0.0.0 — все IPv4, 127.0.0.1 — только локальные подключения."
+    ask "IPv4 для Nginx${listen_ip:+ [$listen_ip]}: " value
+    listen_ip=${value:-$listen_ip}
+    [[ -n $listen_ip ]] || die "Введите IPv4 сервера."
     printf '1. Выпустить SSL через Lets Encrypt (нужны DNS и порт 80)\n2. Использовать готовый сертификат и ключ\n'
     ask "Вариант SSL [$mode]: " value
     mode=${value:-$mode}
@@ -107,6 +122,24 @@ if (( ${#missing[@]} )); then
     DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
 fi
 python3 -c 'import sys; sys.exit(sys.version_info < (3,10))' || die "Нужен Python 3.10 или новее."
+# Проверяем адрес до изменения конфигурации и выпуска сертификата.
+python3 - "$listen_ip" <<'PY'
+import ipaddress, socket, sys
+try:
+    ip = ipaddress.IPv4Address(sys.argv[1])
+    if ip.is_multicast or ip.is_reserved or str(ip) != sys.argv[1]:
+        raise ValueError
+except ValueError:
+    sys.exit('Ошибка: нужен корректный IPv4 без порта и маски.')
+try:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((str(ip), 0))
+except OSError:
+    sys.exit(f'Ошибка: адрес {ip} недоступен для привязки на этом сервере.')
+PY
+probe_ip=$listen_ip
+if [[ $listen_ip = 0.0.0.0 ]]; then probe_ip=127.0.0.1; fi
+echo "Адреса сайта: $listen_ip:80 и $listen_ip:443"
 nginx -T > "$work/nginx"
 grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/conf\.d/\*\.conf;' "$work/nginx" || die "Подключите /etc/nginx/conf.d/*.conf в секции http Nginx."
 if awk -v file="$conf:" -v host="$domain" '
@@ -139,7 +172,7 @@ fi
 mkdir -p "$release/public"
 cp "$release/favicon.svg" "$release/public/"
 sed "s/cloud\.kelvorian\.online/$domain/g" "$release/index.html" > "$work/index.html"
-printf '%s\n' "$domain" "$mode" "$email" "$cert" "$key" > "$work/settings"
+printf '%s\n' "$domain" "$mode" "$email" "$cert" "$key" "$listen_ip" > "$work/settings"
 
 files=("$conf" "$unit" "$base/current" "$web" "$settings" "$command_path" "$release/public/index.html" "$hook")
 for i in "${!files[@]}"; do
@@ -174,7 +207,7 @@ activate(){
 }
 cat > "$work/http" <<EOF
 server {
-    listen 80;
+    listen $listen_ip:80;
     server_name $domain;
     location ^~ /.well-known/acme-challenge/ { root $acme; }
     location / { return 301 https://$domain\$request_uri; }
@@ -195,7 +228,7 @@ if [[ $mode = 1 ]]; then
 fi
 openssl x509 -in "$cert" -noout -checkend 0 || die "Сертификат просрочен."
 cat "$work/http" > "$work/site"
-sed -e "s|@DOMAIN@|$domain|g" -e "s|@CERT@|$cert|g" -e "s|@KEY@|$key|g" "$release/cloud.conf" >> "$work/site"
+sed -e "s|@IP@|$listen_ip|g" -e "s|@DOMAIN@|$domain|g" -e "s|@CERT@|$cert|g" -e "s|@KEY@|$key|g" "$release/cloud.conf" >> "$work/site"
 install -m 644 "$work/index.html" "$release/public/index.html"
 ln -sfnT "$release" "$base/current"
 ln -sfnT "$release/public" "$web"
@@ -211,8 +244,15 @@ probe_cloud(){
     local route expected
     curl --noproxy '*' -fsS --max-time 3 -o "$work/status" \
         http://127.0.0.1:18640/api/me || return 1
+    local redirect
+    redirect=$(curl --noproxy '*' -sS --resolve "$domain:80:$probe_ip" --max-time 3 \
+        -o /dev/null -w '%{http_code} %{redirect_url}' "http://$domain/") || return 1
+    if [[ $redirect != "301 https://$domain/" ]]; then
+        echo "На $probe_ip:80 нет ожидаемого перенаправления на HTTPS." >&2
+        return 1
+    fi
     for route in / /api/me; do
-        curl --noproxy '*' -fsS --resolve "$domain:443:127.0.0.1" --max-time 4 \
+        curl --noproxy '*' -fsS --resolve "$domain:443:$probe_ip" --max-time 4 \
             -o "$work/result" "https://$domain$route" || return 1
         expected=$work/status
         if [[ $route = / ]]; then expected=$web/index.html; fi
@@ -224,19 +264,19 @@ probe_cloud(){
 }
 wait_cloud(){
     local deadline=$((SECONDS + 30))
-    echo "Проверяю запуск приложения и HTTPS для $domain на 127.0.0.1:443…"
+    echo "Проверяю запуск приложения и HTTPS для $domain на $probe_ip:443…"
     until probe_cloud 2>"$work/probe.log"; do
         if (( SECONDS >= deadline )); then
             cat "$work/probe.log" >&2
             echo "Проверка не прошла. Состояние до отката:" >&2
             if command -v ss >/dev/null; then
-                ss -ltnp '( sport = :443 or sport = :18640 )' >&2 || true
+                ss -ltnp '( sport = :80 or sport = :443 or sport = :18640 )' >&2 || true
             fi
             systemctl is-active nginx kelvorian-cloud >&2 || true
             if [[ -r /var/log/nginx/error.log ]]; then
                 tail -n 80 /var/log/nginx/error.log | grep -E 'bind\(\).*:443|still could not bind|\[emerg\]' | tail -n 6 >&2 || true
             fi
-            echo "Проверьте, может ли Nginx слушать TCP 443 и не занят ли порт другой службой." >&2
+            echo "Проверьте, может ли Nginx слушать $listen_ip:80 и $listen_ip:443 и не занят ли порт другой службой." >&2
             return 1
         fi
         sleep 1
@@ -265,4 +305,4 @@ if [[ $action != configure && "$release" -ef "$base/current" && "$release/public
 fi
 echo "Готово! https://$domain/ · версия $(cat "$release/version")"
 echo "Обновление: sudo kelvorian-cloud update"
-echo "Домен и SSL: sudo kelvorian-cloud configure"
+echo "Домен, IP и SSL: sudo kelvorian-cloud configure"
